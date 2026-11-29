@@ -1653,3 +1653,34 @@ candidate. Training stays local.
 
 The scaling path for more compute: estate cloud rental (ito-training:
 H100/H200 fixed-rate) — a price decision, not an infrastructure one.
+
+## 2026-11-29 (20:45) — POV FIX NECESSARY BUT NOT SUFFICIENT: the value head's RESOLUTION is the search blocker
+The search's value sign was inverted at every black-to-move node (the
+WHITE-POV wdl treated as mover-POV — negamax maximized the opponent's
+advantage on half the tree). Fixed (value_cp_mover): the AB arm still
+loses -346 +- 76 vs the searchless policy (12% score, 50 games tc60+1).
+
+THE RESOLUTION FINDING (the material-sensitivity instrument, EVAL-001):
+  queen-up: mover-win 0.91   rook-up: mover-win 0.91   pawn-up: 0.755
+  equal: 0.558 — ROOK-UP INDISTINGUISHABLE FROM QUEEN-UP. The value
+  head's resolution is too coarse to guide a search tactically: the
+  good/bad move eval deltas (<0.1 wdl) sit inside the head's noise.
+
+WHY: trained on game OUTCOMES of balanced human games — the wdl variance
+is dominated by who-blunders-later, not the static material. The head
+learns weak material priors (the 2500-elite games sharpen it only
+slightly: the ft_elite battery same-fail).
+
+THE UNBLOCK SEQUENCE (re-prioritized):
+1. OBJ-001 aux-material head (PROMOTED): the direct resolution fix —
+   fine-tune repl_nodist with an aux material-balance head; re-measure
+   the material-sensitivity curve; re-ladder the AB arm.
+2. ARC-002 batched-GEMM eval speed (122ms -> <=20ms): the depth fix —
+   25 evals -> 300+ per 3s move; depth 1 -> 3-4.
+3. Both together: the AB search with a sharp + fast eval = the
+   2400-2500 band per the classical scaling.
+4. The late-start QAT verdict (~Dec 1-2, running) — orthogonal
+   (the INT8-native weights).
+THE SEARCH TRACK IS NOT DEAD: it was triple-handicapped (the sign bug,
+the coarse resolution, the eval slowness) — each fix is independent and
+measurable via EVAL-004 + the ladders.
