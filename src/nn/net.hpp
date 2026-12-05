@@ -27,7 +27,7 @@ struct NetConfig {
 };
 
 struct NetOutput {
-    float wdl[3];                        // softmaxed, side-to-move POV
+    float wdl[3];                        // softmaxed, WHITE POV (game-result convention — NOT mover POV)
     float scores[64 * 64];               // scores[from * 64 + to]
     float promo_logit[4];                // pooled promotion logits (N B R Q)
 };
