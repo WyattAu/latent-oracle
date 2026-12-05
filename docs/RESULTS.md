@@ -1684,3 +1684,41 @@ THE UNBLOCK SEQUENCE (re-prioritized):
 THE SEARCH TRACK IS NOT DEAD: it was triple-handicapped (the sign bug,
 the coarse resolution, the eval slowness) — each fix is independent and
 measurable via EVAL-004 + the ladders.
+
+## 2026-12-05 (06:15) — LATE-START QAT VERDICT: neutral (the tie band held); the WDL output is WHITE-POV (the net.hpp comment was wrong); the recipe cluster confirmed
+The pre-registered late-start QAT replication (160M x 3ep + distill +
+--qat-start-frac 0.9, 1.25M steps — the QAT projection ON only for the
+last 125k steps) vs its own post-hoc-INT8 twin:
+
+  ft_qlate_q vs repl_q:     TIE  +14 +- 28   (52.0% — inside the falsify band)
+  ft_qlate_q vs champ_q:    ft_qlate +150 +- 31  (70.3%)
+
+THE QAT STORY FINAL: naive every-step = destructive (-468); late-start =
+NEUTRAL. Policy QAT (either form) adds no measurable strength at this
+scale. DeepNoc delta #2 CLOSED as no-gain. The late-start form at least
+does not destroy (vs -468) and yields INT8-native weights (the export
+consistency benefit).
+
+THE WDL-POV DISCOVERY (the sign audit's completion): the net's wdl
+triple is WHITE-POV (nnqpar and the delegated evaluate agree at 0.899
+white-win on the Q-up-mover-black FEN) — net.hpp's "side-to-move POV"
+comment was WRONG. Consequences:
+1. THE SEARCH'S VALUE SIGN WAS INVERTED AT EVERY BLACK-TO-MOVE NODE
+   (the negamax treated white-POV as mover-POV — the search maximized
+   white's advantage while black moved = self-sabotage on half the
+   tree). THE REAL ROOT CAUSE of the -478/-489/-524/-676 AB ladder
+   disasters (with the four logic bugs as compounding factors).
+2. FIXED: value_cp_mover() flips for black-to-move nodes (committed).
+3. The selftest battery: the mover-POV expectations (all four PASS now).
+4. The eval-sign "material blindness" finding RETRACTED: the battery's
+   raw-wdl[0]-only metric + the POV flip created the blindness illusion.
+   The material-sensitivity probe (the correct expected-score metric):
+   Q-up 91%, R-up 91%, P-up 76%, equal 56% — the value head prices
+   material CORRECTLY (its RESOLUTION is coarse: R-up ~= Q-up).
+
+THE CONSISTENT RECIPE CLUSTER (INT8, vs champ): repl_nodist +170,
+ft_qlate +150, scale160 +150, repl_q +108 — the 3-epoch recipes plateau
+at champ+108-170 regardless of (the distill, the QAT, 80M-vs-160M).
+THE PLATEAU IS THE FINDING: the recipe levers are exhausted; the
+remaining levers = the search (the eval speed + the resolution) or the
+architecture (the conv trunk, DeepNoc #3).
