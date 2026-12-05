@@ -19,6 +19,22 @@
 namespace lo::nn {
 namespace {
 
+// Batched fp32 linear for all 64 squares: the weight row stays L1-hot
+// across the square loop (the same traffic argument as qlinear_batch64).
+inline void linear_f32_batch64(const float* in, const float* W, const float* b,
+                               float* out, int in_dim, int out_dim) {
+    for (int o = 0; o < out_dim; ++o) {
+        const float* wr = W + static_cast<std::size_t>(o) * in_dim;
+        const float bias = b[o];
+        for (int s = 0; s < 64; ++s) {
+            const float* ir = in + static_cast<std::size_t>(s) * in_dim;
+            float acc = bias;
+            for (int i = 0; i < in_dim; ++i) acc += ir[i] * wr[i];
+            out[static_cast<std::size_t>(s) * out_dim + o] = acc;
+        }
+    }
+}
+
 // Persistent parallel-for pool: the eval runs ~32 fan-out regions per call,
 // so threads must stay hot (spawn overhead would eat the threading win).
 struct ParPool {
@@ -150,18 +166,22 @@ void linear_f32(const float* x, const float* W, const float* b, float* y, int in
     }
 }
 
-thread_local float q_x[64 * kMaxD];
-thread_local float q_h[64 * kMaxD];
-thread_local float q_q[64 * kMaxD];
-thread_local float q_k[64 * kMaxD];
-thread_local float q_v[64 * kMaxD];
-thread_local float q_att[64 * 64];
-thread_local float q_vec[kMaxD];
-thread_local float q_wide[kMaxDff];
-thread_local float q_pooled[kMaxD];
-thread_local float q_hv[kMaxD];
+float q_x[64 * kMaxD];
+float q_h[64 * kMaxD];
+float q_q[64 * kMaxD];
+float q_k[64 * kMaxD];
+float q_v[64 * kMaxD];
+float q_att[64 * 64];
+float q_vec[kMaxD];
+float q_wide[kMaxDff];
+float q_pooled[kMaxD];
+float q_hv[kMaxD];
 thread_local float q_vhid[128];
-thread_local std::uint8_t q_a[kMaxD];
+std::uint8_t q_a[kMaxD];
+std::uint8_t q_a64[64 * kMaxD];  // the batched rows
+float q_vec64[64 * kMaxD];   // the batched layernorm outputs
+float q_wide64[64 * kMaxDff]; // the batched FFN wide
+float q_res64[64 * kMaxD];   // the batched Wo/FFN-out residuals
 
 }  // namespace
 
@@ -217,6 +237,80 @@ void NetQ::qlinear(const float* in, const QL& q, float* out) const {
         out[o] = (static_cast<float>(total + (128 - q.act_zp) * rs[o]) * q.act_s *
                   f_[q.ws_off]) +
                  f_[q.b_off + o];
+    }
+}
+
+
+// Batched int8 linear for all 64 squares: the weight matrix streams ONCE
+// (each row stays L1-resident across the square loop) instead of once per
+// square — a ~64x reduction in weight traffic vs 64 single-vector calls.
+// Numerically identical to qlinear per row (the same requant + the same
+// madd chunk order); in/out are row-major [64][dim].
+void NetQ::qlinear_batch64(const float* in, const QL& q, float* out) const {
+    const int in_dim = q.in_dim, out_dim = q.out_dim;
+    const signed char* w = iw_.data() + q.w_off;
+    const std::int32_t* rs = rs_.data() + q.rs_off;
+
+    // requant all 64 rows once
+    for (int s = 0; s < 64; ++s) {
+        const float* in_row = in + static_cast<std::size_t>(s) * in_dim;
+        std::uint8_t* qa = q_a64 + static_cast<std::size_t>(s) * kMaxD;
+        for (int i = 0; i < in_dim; ++i) {
+            const long v = std::lrint(in_row[i] / q.act_s) + q.act_zp;
+            qa[i] = static_cast<std::uint8_t>(std::clamp(v, 0L, 255L));
+        }
+    }
+
+#if defined(__x86_64__)
+    static const bool has_avx2 = __builtin_cpu_supports("avx2") != 0;
+    if (has_avx2) {
+        const __m256i v128 = _mm256_set1_epi16(128);
+        // the o-loop parallel over the pool (the wr row stays L1 per o; the
+        // 64 qa rows stream; the threads split the o range — race-free)
+        pool().run([&](unsigned t) {
+            const unsigned nt = pool().n;
+            for (int o = static_cast<int>(t); o < out_dim; o += static_cast<int>(nt)) {
+                const signed char* wr = w + static_cast<std::size_t>(o) * in_dim;
+                const std::int32_t rs_o = rs[o];
+                const float scale_o = q.act_s * f_[q.ws_off];
+                const float bias_o = f_[q.b_off + o];
+                for (int s = 0; s < 64; ++s) {
+                    const std::uint8_t* qa = q_a64 + static_cast<std::size_t>(s) * kMaxD;
+                    __m256i acc = _mm256_setzero_si256();
+                    int i = 0;
+                    for (; i + 16 <= in_dim; i += 16) {
+                        const __m128i a8 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(qa + i));
+                        const __m128i w8 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(wr + i));
+                        const __m256i a16 = _mm256_sub_epi16(_mm256_cvtepu8_epi16(a8), v128);
+                        const __m256i w16 = _mm256_cvtepi8_epi16(w8);
+                        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(a16, w16));
+                    }
+                    std::int32_t tail = 0;
+                    for (; i < in_dim; ++i) tail += (int(qa[i]) - 128) * int(wr[i]);
+                    std::int32_t acc_arr[8];
+                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(acc_arr), acc);
+                    std::int32_t total = tail;
+                    for (int lane = 0; lane < 8; ++lane) total += acc_arr[lane];
+                    out[static_cast<std::size_t>(s) * out_dim + o] =
+                        (static_cast<float>(total + (128 - q.act_zp) * rs_o) * scale_o) + bias_o;
+                }
+            }
+        });
+        return;
+    }
+#endif
+    for (int o = 0; o < out_dim; ++o) {
+        const signed char* wr = w + static_cast<std::size_t>(o) * in_dim;
+        const std::int32_t rs_o = rs[o];
+        const float scale_o = q.act_s * f_[q.ws_off];
+        const float bias_o = f_[q.b_off + o];
+        for (int s = 0; s < 64; ++s) {
+            const std::uint8_t* qa = q_a64 + static_cast<std::size_t>(s) * kMaxD;
+            std::int32_t total = 0;
+            for (int i = 0; i < in_dim; ++i) total += (int(qa[i]) - 128) * int(wr[i]);
+            out[static_cast<std::size_t>(s) * out_dim + o] =
+                (static_cast<float>(total + (128 - q.act_zp) * rs_o) * scale_o) + bias_o;
+        }
     }
 }
 
@@ -435,31 +529,34 @@ NetQ::ValueOut NetQ::evaluate_value(const PositionState& pos) const {
     const int dff = static_cast<int>(cfg_.dff);
     const float scale = 1.0f / std::sqrt(static_cast<float>(hd));
 
+    // tokens (fp32 embeddings, shard piece-code convention)
     for (int sq = 0; sq < 64; ++sq) {
         std::uint8_t code = 0;
         for (int t = 0; t < PIECE_NB; ++t) {
             if (pos.pieces[WHITE][t] & SQUARE_BB[sq]) code = static_cast<std::uint8_t>(t + 1);
             if (pos.pieces[BLACK][t] & SQUARE_BB[sq]) code = static_cast<std::uint8_t>(t + 9);
         }
-        for (int i = 0; i < d; ++i)
+        for (int i = 0; i < d; ++i) {
             q_x[sq * d + i] = f_[emb_off_ + code * d + i] +
                               f_[sq_off_ + static_cast<std::size_t>(sq) * d + i] +
                               f_[side_off_ + static_cast<std::size_t>(pos.side_to_move) * d + i];
+        }
     }
 
     for (std::uint32_t l = 0; l < cfg_.layers; ++l) {
         const std::size_t ln1 = ln1_off_[l], ln2 = ln2_off_[l], wo = wo_off_[l];
         const std::size_t wq = ql_from_ + l * 5;
 
-        par_squares([&](int s) {
-            layernorm(&q_x[s * d], f_.data() + ln1, f_.data() + ln1 + d, q_vec, d);
-            qlinear(q_vec, ql_[wq], &q_q[s * d]);
-            qlinear(q_vec, ql_[wq + 1], &q_k[s * d]);
-            qlinear(q_vec, ql_[wq + 2], &q_v[s * d]);
-        });
+        // layernorm all 64 squares first (their outputs feed the batched GEMM)
+        for (int s = 0; s < 64; ++s)
+            layernorm(&q_x[s * d], f_.data() + ln1, f_.data() + ln1 + d, q_vec64 + static_cast<std::size_t>(s) * d, d);
+        // batched QKV: the weight matrix streams ONCE per matrix
+        qlinear_batch64(q_vec64, ql_[wq], &q_q[0]);
+        qlinear_batch64(q_vec64, ql_[wq + 1], &q_k[0]);
+        qlinear_batch64(q_vec64, ql_[wq + 2], &q_v[0]);
 
-        par_squares([&](int s) {
-            for (int head = 0; head < heads; ++head) {
+        for (int head = 0; head < heads; ++head) {
+            for (int s = 0; s < 64; ++s) {
                 const float* qp = &q_q[s * d + head * hd];
                 for (int t = 0; t < 64; ++t) {
                     const float* kp = &q_k[t * d + head * hd];
@@ -475,18 +572,20 @@ NetQ::ValueOut NetQ::evaluate_value(const PositionState& pos) const {
                     q_h[s * d + head * hd + i] = acc;
                 }
             }
-        });
-        par_squares([&](int s) {
-            linear_f32(&q_h[s * d], f_.data() + wo, f_.data() + wo + d * d, q_vec, d, d);
-            for (int i = 0; i < d; ++i) q_x[s * d + i] += q_vec[i];
-        });
-        par_squares([&](int s) {
-            layernorm(&q_x[s * d], f_.data() + ln2, f_.data() + ln2 + d, q_vec, d);
-            qlinear(q_vec, ql_[wq + 3], q_wide);
-            for (int i = 0; i < dff; ++i) q_wide[i] = gelu(q_wide[i]);
-            qlinear(q_wide, ql_[wq + 4], q_vec);
-            for (int i = 0; i < d; ++i) q_x[s * d + i] += q_vec[i];
-        });
+        }
+        // batched Wo (fp32 scalar path — Wo is not int8 in the blob)
+        linear_f32_batch64(&q_h[0], f_.data() + wo, f_.data() + wo + d * d, q_res64, d, d);
+        for (int s = 0; s < 64; ++s)
+            for (int i = 0; i < d; ++i) q_x[s * d + i] += q_res64[s * d + i];
+        // layernorm all squares, then the batched FFN
+        for (int s = 0; s < 64; ++s)
+            layernorm(&q_x[s * d], f_.data() + ln2, f_.data() + ln2 + d, q_vec64 + static_cast<std::size_t>(s) * d, d);
+        qlinear_batch64(q_vec64, ql_[wq + 3], q_wide64);
+        for (int s = 0; s < 64; ++s)
+            for (int i = 0; i < dff; ++i) q_wide64[s * dff + i] = gelu(q_wide64[s * dff + i]);
+        qlinear_batch64(q_wide64, ql_[wq + 4], q_res64);
+        for (int s = 0; s < 64; ++s)
+            for (int i = 0; i < d; ++i) q_x[s * d + i] += q_res64[s * d + i];
     }
 
     // value head only — no policy head in the search path
