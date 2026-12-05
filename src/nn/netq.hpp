@@ -63,6 +63,7 @@ class NetQ {
 
     // quantized linear: dequant(dot(quantize(in), w)) + b — exact integer dot
     void qlinear(const float* in, const QL& q, float* out) const;
+    void qlinear_batch64(const float* in, const QL& q, float* out) const;
 
     NetQConfig cfg_{};
     std::vector<float> f_;         // fp32 tensors

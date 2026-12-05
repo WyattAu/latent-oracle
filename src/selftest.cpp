@@ -131,22 +131,25 @@ int main(int argc, char** argv) {
     // searchless release, which never reads the value head. Blocking for
     // a search (AB) release.
     {
-        struct Case { const char* fen; const char* label; float min_wdl0; float max_wdl0; };
+        struct Case { const char* fen; const char* label; float min_score; float max_score; };
         const std::vector<Case> cases = {
-            {"6k1/5ppp/8/8/8/8/5PPP/Q5K1 w - - 0 1", "white up Q (mover winning)", 0.60f, 1.01f},
-            {"6k1/5ppp/8/8/8/8/5PPP/Q5K1 b - - 0 1", "white up Q (mover losing)", -0.01f, 0.40f},
-            {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "startpos (equal)", 0.20f, 0.60f},
-            {"4k3/8/8/8/8/8/8/4K2Q b - - 0 1", "black to move, white up Q (mover losing)", -0.01f, 0.40f},
+            {"6k1/5ppp/8/8/8/8/5PPP/Q5K1 w - - 0 1", "white up Q (mover winning)", 0.75f, 1.01f},
+            {"6k1/5ppp/8/8/8/8/5PPP/Q5K1 b - - 0 1", "white up Q (mover losing)", -0.01f, 0.25f},
+            {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "startpos (equal)", 0.40f, 0.65f},
+            {"4k3/8/8/8/8/8/8/4K2Q b - - 0 1", "black to move, white up Q (mover losing)", -0.01f, 0.25f},
         };
         for (const auto& c : cases) {
             const auto p = lo::parse_fen(c.fen);
             const auto out = net->evaluate_value(*p);
-            const float w = out.wdl[0];
-            const bool ok = (w >= c.min_wdl0 && w <= c.max_wdl0);
+            // expected score for the MOVER: win + half the draw, from the
+            // MOVER's POV (the net's wdl is WHITE-POV — flip for black).
+            const float w = (p->side_to_move == 0)
+                ? out.wdl[0] + 0.5f * out.wdl[1]
+                : out.wdl[2] + 0.5f * out.wdl[1];
+            const bool ok = (w >= c.min_score && w <= c.max_score);
             std::cout << (ok ? "PASS " : "WARN ") << "value-sign: " << c.label
-                      << " (wdl0=" << std::to_string(w).substr(0, 5) << ")"
-                      << (ok ? "" : "  [game-result heads are expected here — "
-                                    "search-track gate]") << "\n";
+                      << " (mover-score=" << std::to_string(w).substr(0, 5) << ")"
+                      << (ok ? "" : "  [POV-aware]") << "\n";
         }
     }
 
