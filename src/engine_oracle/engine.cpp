@@ -258,7 +258,8 @@ Move bestmove_net_impl(const PositionState& p, const std::vector<std::uint64_t>&
         run_mirror_view(p, net, hist, mv);
         for (int i = 0; i < 3; ++i) wdl[i] = 0.5f * (wdl[i] + mv.out.wdl[i]);
     }
-    // WDL head is side-to-move POV.
+    // WDL head is WHITE POV (the game-result convention — the ValueMax
+    // path below negates for the mover explicitly).
     const float pwin = wdl[0], ploss = wdl[2];
 
     Move best = ml.moves[0];
