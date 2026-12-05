@@ -1722,3 +1722,31 @@ at champ+108-170 regardless of (the distill, the QAT, 80M-vs-160M).
 THE PLATEAU IS THE FINDING: the recipe levers are exhausted; the
 remaining levers = the search (the eval speed + the resolution) or the
 architecture (the conv trunk, DeepNoc #3).
+
+## 2026-11-29 (16:00) — THE R730 CLEAN RE-LADDER: POV-fixed AB still -315; the remaining blockers are eval SPEED + RESOLUTION
+The decisive re-ladder on the R730 (the clean 32-core box, the fixed
+binary: the POV sign, the 3-fold draw, the node-cap parse, the shared
+buffers, the batched GEMM, the 8s deadline enforced):
+
+  repl_ab (AB 400k/8s) vs repl_pol (searchless): -315 +- 71 (14%)
+
+THE TRAJECTORY OF THE AB-FIX SEQUENCE: -489 (the 4 logic bugs) ->
+-346 (the POV fix, the congested local) -> -315 (the R730 clean) —
+~170 Elo recovered from the bug fixes alone. THE REMAINING BLOCKERS:
+1. EVAL SPEED: 49.5ms/eval on the E5 (the batched+threaded+shared) —
+   the 8s budget = ~160 evals = the depth-2 ceiling. The classical
+   depth 4-5 needs <=5ms (10x more): the SIMD attention + the gelu
+   vectorization + the E5's 32-core root parallelism (the unstarted).
+2. VALUE RESOLUTION: R-up ~= Q-up ~= 0.91 (the value head cannot
+   distinguish the rook-up from the queen-up) — the aux-material head
+   (OBJ-001, in-progress) = the direct fix.
+
+THE HONEST ASSESSMENT: the search-over-net path to 2500 requires BOTH
+(the eval <=5ms AND the sharpened resolution) — the combined
+engineering = 1-2 weeks. THE ALTERNATIVE: the searchless line
+(ft_elite_q ~1980 + the elite scaling + the DeepNoc #3 conv trunk)
+may reach 2100-2300 without search — the 2500 assessment revisits
+after BOTH tracks' next experiments.
+THE LADDER FARM (INFRA-003): OPERATIONAL on the R730 — 150 games in
+2-4 minutes (35x the congested workstation); all future ladders run
+there.
