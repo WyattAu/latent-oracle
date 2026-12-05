@@ -51,6 +51,59 @@ because they serve different competitions and research goals:
 4. Both tracks share the training stack; a fine-tune can feed both (the
    policy ladders decide whether Track S adopts it).
 
+## 0.5 THE POST-AUDIT ROADMAP (2026-11-21 — from docs/STACK-AUDIT.md)
+
+The stack audit graded: the measurement rigor A-, the robustness B+,
+the memory B+, the maintainability B, the engine performance C+ (the
+eval 122-174ms = the search blocker). The phased plan:
+
+**Phase H — hygiene (minutes-hours, do first)**
+- ab() const-ref (the 128B copy/node), the occupancy cached per node,
+  g_tt reserve, the stale TODO removed (done), the debug prints gated
+  behind LO_SEARCH_DEBUG (done), the ideas_db paths unified (done).
+- B8/B23/C2/E3 in PERF-AUDIT.md.
+
+**Phase A — eval speed (the search unlock; ~1-2 weeks)**
+1. Batched-64-square int8 GEMM in netq (the weights L2-hot; 6-15x).
+2. AVX2 attention dots + vectorized softmax/layernorm/gelu (the erff
+   scalar x524k/eval).
+3. The nnbench gate: <=20ms value-only measured, then the selftest.
+4. THE DECISIVE LADDER: repl_nodist_q +AB vs searchless, tc=60+1,
+   50 games. If AB wins: the search track opens to depth 3-5.
+
+**Phase B — value resolution (parallel with A; ~1 day)**
+1. The linear-probe audit first (EVAL-001): can a linear readout on the
+   frozen trunk predict the material/SF win_prob? Selects the path.
+2. If blind: the aux-material head fine-tune (OBJ-001, in-progress) ->
+   the material-sensitivity curve (EVAL-004) -> the AB re-ladder.
+
+**Phase C — the classical search stack (after A; hours-days)**
+- LMR, null-move (the zugzwang-verified), SEE, aspiration, killers/
+  history, futility, IIR (SEARCH-003..007/021/022) — the depth
+  multipliers that compound with the fast eval.
+- The gate: the AB-vs-policy ladder at tc=60+1 and tc=300+3.
+
+**Phase D — the trainer throughput (parallel; hours-days)**
+- bf16 autocast, the vectorized batch building, 4-worker prefetch,
+  pin_memory, fused AdamW, torch.compile (D1-D5/D8-D9). The target:
+  400-600 steps/min; every future fine-tune 2-3x faster.
+
+**Phase E — the elite expansion + the deployment (parallel; CPU/R730)**
+- The lichess months 2026-04..01 at min-elo 2500 -> the 12-16M elite
+  pool -> ft_elite_v2 (the +40-80 expected).
+- The lichess bot deployment (the v0.2.0 weights, the disclosed
+  research profile) — the data-generation loop for the next pool.
+- The CCRL entry after the Phase A/C verdicts (the strongest band).
+
+**The 2500 assessment**: 1980 (ft_elite_q) + the search unlock
+(+300-500 at the moderate-long TC per the classical scaling) + the
+elite scaling (+40-80) + the QAT-late (0 measured) = **2320-2560 —
+the target at the top of the composite range, CONDITIONAL on the
+Phase A search unlock.** If the Phase A ladder fails (the AB still
+loses to the policy with a fast eval), the conclusion is the
+architecture lever (the conv trunk, ARC-001/DeepNoc #3) or the target
+revision — the decision date ~Dec 10.
+
 ## 1. Where we are
 
 (2026-10-30 state — HISTORICAL, numbers superseded by RESULTS.md

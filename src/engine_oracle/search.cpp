@@ -14,16 +14,14 @@ namespace lo::uci {
 extern std::atomic<bool> g_stop;
 }
 // ============================================================================
-// TODO(known-bug, next session): the AB root misreads the position.
-// Symptom: on "position startpos moves d2d4 d7d5 c2c4 e7e6 b1c3 g8f6",
-// ab() sees in_check=1 (false) and only 20 legal moves (true: 30); it
-// returns -MATE-1 instantly. The policy path (bestmove_net_q) on the SAME
-// s.root plays g1f3 correctly, so set_position is fine — the bug is in how
-// ab()/qsearch() consume the PositionState (likely the Color casts of
-// side_to_move, the king_sq() occupancy math, or the rep_stack). Debug:
-// print b.fen()-equivalent from ab() at ply 0 and diff vs set_position.
-// Everything else works: ID loop, TT, qsearch, movegen integration.
-// ===========================================================================
+// RESOLVED (2026-11-29): the "AB root misreads the position" TODO above.
+// Root cause was NOT ab() — the uci startpos branch never consumed the
+// 'moves' keyword (apply_moves choked on the literal token), so ab()
+// searched the STARTPOS while the policy path replayed the game via
+// set_position. Two search bugs compounded on top (the ~uint8_t Color,
+// the 1-fold is_draw) — all fixed; see git log 2026-11-19/20 and the
+// selftest (the instrument gate).
+// ============================================================================
 
 namespace lo::engine {
 namespace {
@@ -34,6 +32,15 @@ constexpr int MATE_IN_MAX = MATE - 256;
 template <typename OutT>
 float value_cp(const OutT& o) {
     return ((o.wdl[0] + 0.5f * o.wdl[1]) - 0.5f) * 2.0f * 1000.0f;
+}
+
+// The net's wdl triple is WHITE-POV (the training shards' convention);
+// negamax needs the MOVER's POV — flip for black-to-move nodes.
+template <typename OutT>
+inline int value_cp_mover(const OutT& o, const PositionState& p) {
+    float w = o.wdl[0] + 0.5f * o.wdl[1];
+    if (p.side_to_move == 1) w = 1.0f - w;
+    return static_cast<int>((w - 0.5f) * 2.0f * 1000.0f);
 }
 
 enum : std::uint8_t { TT_EXACT = 0, TT_LOWER = 1, TT_UPPER = 2 };
@@ -81,7 +88,7 @@ int qsearch(PositionState p, int alpha, int beta, int ply, SearchCtx& ctx) {
     ++ctx.nodes;
     if (time_up(ctx)) return alpha;
     const auto out = ctx.net->evaluate_value(p); // value-only fast path
-    int stand = static_cast<int>(value_cp(out));
+    int stand = value_cp_mover(out, p);
     if (ply >= MATE_IN_MAX) return stand;
     if (stand >= beta) return stand;
     if (stand > alpha) alpha = stand;
@@ -126,11 +133,11 @@ int ab(PositionState p, int depth, int alpha, int beta, int ply, SearchCtx& ctx)
     const Color them = static_cast<Color>(p.side_to_move ^ 1); // FIX: ~uint8_t promotes to -1/-2, not the XOR
     const bool in_check = attacked(p, king_sq(p, static_cast<Color>(p.side_to_move)), static_cast<Color>(p.side_to_move ^ 1));
     if (ply > 0 && (is_draw(p, ctx) || ply >= MATE_IN_MAX))
-        return is_draw(p, ctx) ? 0 : static_cast<int>(value_cp(ctx.net->evaluate(p)));
+        return is_draw(p, ctx) ? 0 : value_cp_mover(ctx.net->evaluate_value(p), p);
 
     ++ctx.nodes;
     if (ply > 0 && time_up(ctx))
-        return static_cast<int>(value_cp(ctx.net->evaluate_value(p)));
+        return value_cp_mover(ctx.net->evaluate_value(p), p);
 
     TTEntry* tte = nullptr;
     if (auto it = g_tt.find(p.zobrist); it != g_tt.end()) {
@@ -149,7 +156,8 @@ int ab(PositionState p, int depth, int alpha, int beta, int ply, SearchCtx& ctx)
 
     MoveList ml;
     generate_legal(p, ml);
-    if (ply == 0 || (ply == 1 && ctx.nodes < 900) || ctx.nodes < 3)
+    static const bool dbg = std::getenv("LO_SEARCH_DEBUG") != nullptr;
+    if (dbg && (ply == 0 || (ply == 1 && ctx.nodes < 900) || ctx.nodes < 3))
         std::fprintf(stderr,
                      "[ab] ply=%d depth=%d ml.count=%u in_check=%d side=%u nodes=%llu "
                      "W=%llx|%llx B=%llx|%llx\n",
